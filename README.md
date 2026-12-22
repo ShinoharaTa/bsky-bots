@@ -2,7 +2,7 @@
 
 Bluesky の日次集計 Bot をまとめたリポジトリ。
 
-> Coolify（Docker）で動かす手順は [DEPLOYMENT.md](DEPLOYMENT.md)。systemd（LXC）版は [docs/deploy.md](docs/deploy.md)。
+> コンテナ（Proxmox VE の OCI イメージ由来の LXC）で動かす手順は [DEPLOYMENT.md](DEPLOYMENT.md)。systemd（LXC）版は [docs/deploy.md](docs/deploy.md)。
 
 | Bot | アカウント | 内容 |
 | --- | --- | --- |
@@ -141,7 +141,7 @@ PDS 直読みに切り替えた時点（Phase 3）で、以下は**意図して�
 
 - [docs/findings.md](docs/findings.md) — 統合前の実測調査（稼働状況・依存の破壊的変更・重複の洗い出し）
 - [docs/design.md](docs/design.md) — 統合設計
-- [DEPLOYMENT.md](DEPLOYMENT.md) — Coolify（Docker）で常駐スケジューラとして動かす手順・環境変数・切り替えとロールバック
+- [DEPLOYMENT.md](DEPLOYMENT.md) — コンテナイメージ（Proxmox VE の CT）で常駐スケジューラとして動かす手順・環境変数・切り替えとロールバック
 - [docs/deploy.md](docs/deploy.md) — OS の systemd（timer）への設置（任意の場所に clone して `deploy/install.sh` で登録）・一斉切り替え・ロールバック手順
 
 ## 状態

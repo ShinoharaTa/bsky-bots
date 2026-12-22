@@ -1,3 +1,4 @@
+import { ENDPOINTS, readEndpoint } from "../core/endpoints.js";
 import { JOBS, type JobDefinition } from "./jobs.js";
 import type { LogFormat, LogLevel } from "./logline.js";
 
@@ -13,6 +14,9 @@ export interface SchedulerConfig {
   /** 有効なジョブ。上書きを反映済み。 */
   jobs: JobDefinition[];
   stateDir: string;
+  /** /healthz の待ち受け。 */
+  host: string;
+  port: number;
   serviceName: string;
   appEnv: string;
   /** 未設定なら空文字。 */
@@ -27,6 +31,7 @@ export interface SchedulerConfig {
 
 export class ConfigError extends Error {}
 
+const DEFAULT_PORT = 8080;
 const OVERRIDE_PATTERN = /^JOB_(CRON|JITTER|TIMEOUT)_/;
 
 function parseMode(value: string | undefined): BotMode {
@@ -94,6 +99,26 @@ function applyOverrides(
   };
 }
 
+function parsePort(value: string | undefined): number {
+  if (value === undefined || value === "") return DEFAULT_PORT;
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+    throw new ConfigError(`invalid PORT: ${value} (1-65535)`);
+  }
+  return port;
+}
+
+/** 接続先の URL を起動時に検証する。値は子が環境変数から読む。 */
+function checkEndpoints(env: NodeJS.ProcessEnv): void {
+  for (const endpoint of Object.values(ENDPOINTS)) {
+    try {
+      readEndpoint(endpoint, env);
+    } catch (ex) {
+      throw new ConfigError(ex instanceof Error ? ex.message : String(ex));
+    }
+  }
+}
+
 function collectSecrets(env: NodeJS.ProcessEnv): string[] {
   const secrets: string[] = [];
   for (const [key, value] of Object.entries(env)) {
@@ -110,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): SchedulerConfig {
   const logLevel = parseLogLevel(env.LOG_LEVEL);
   const mode = parseMode(env.BOT_MODE);
   const names = parseJobNames(env.BOT_JOBS);
+  const port = parsePort(env.PORT);
+  checkEndpoints(env);
 
   if (mode === "live") {
     // 上書きはテスト用。本番に紛れ込んだら起動しない。
@@ -137,6 +164,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): SchedulerConfig {
     mode,
     jobs,
     stateDir: env.STATE_DIR || "/data",
+    host: env.HOST || "0.0.0.0",
+    port,
     serviceName: env.SERVICE_NAME || "bsky-bots",
     appEnv: env.APP_ENV || "production",
     webhookUrl: env.DISCORD_WEBHOOK_URL ?? "",

@@ -127,6 +127,26 @@ describe("起動時の検証", () => {
     expect(spawn.mock.calls[0][2]).toMatchObject({ cwd: "/app" });
   });
 
+  it("HOST / PORT の既定は 0.0.0.0:8080。環境変数で変えられる", () => {
+    expect(setup({}).scheduler?.config).toMatchObject({
+      host: "0.0.0.0",
+      port: 8080,
+    });
+    expect(
+      setup({ HOST: "127.0.0.1", PORT: "9000" }).scheduler?.config,
+    ).toMatchObject({ host: "127.0.0.1", port: 9000 });
+  });
+
+  it.each([
+    [{ PORT: "0" }, "invalid PORT: 0"],
+    [{ PORT: "http" }, "invalid PORT: http"],
+    [{ BSKY_SERVICE_URL: "bsky.social" }, "invalid BSKY_SERVICE_URL"],
+  ])("%o なら起動しない", (env, message) => {
+    const { scheduler, log } = setup(env);
+    expect(scheduler).toBeNull();
+    expect(log()).toContain(message);
+  });
+
   it("BOT_MODE=live なら --live を付け、MODE=LIVE の行を出す", async () => {
     // 2026-11-24 09:26:59 JST。上書きは使えないので本来の枠（:27）を待つ。
     vi.setSystemTime(new Date("2026-11-24T00:26:59Z"));

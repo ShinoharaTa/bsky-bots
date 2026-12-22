@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { PUBLIC_SERVICE } from "../core/client.js";
 import { formatJstDate, parseJstDate, startOfJstDay } from "../core/date.js";
+import { publicService } from "../core/endpoints.js";
 import { fetchJson } from "../core/retry.js";
 
 /**
@@ -233,7 +233,7 @@ async function fetchBotPosts(
   const posts: Post[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_FEED_PAGES; page++) {
-    const url = new URL(`${PUBLIC_SERVICE}/xrpc/app.bsky.feed.getAuthorFeed`);
+    const url = new URL(`${publicService()}/xrpc/app.bsky.feed.getAuthorFeed`);
     url.searchParams.set("actor", BOT_HANDLES[bot]);
     url.searchParams.set("filter", filter);
     url.searchParams.set("limit", "100");
@@ -264,7 +264,7 @@ async function fetchFollowers(bot: BotName): Promise<FollowerInfo[]> {
   const followers: FollowerInfo[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_FOLLOWER_PAGES; page++) {
-    const url = new URL(`${PUBLIC_SERVICE}/xrpc/app.bsky.graph.getFollowers`);
+    const url = new URL(`${publicService()}/xrpc/app.bsky.graph.getFollowers`);
     url.searchParams.set("actor", BOT_HANDLES[bot]);
     url.searchParams.set("limit", "100");
     if (cursor) url.searchParams.set("cursor", cursor);

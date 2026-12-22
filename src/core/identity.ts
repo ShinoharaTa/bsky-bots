@@ -1,7 +1,6 @@
-import { PUBLIC_SERVICE } from "./client.js";
+import { plcDirectory, publicService } from "./endpoints.js";
 import { DEFAULT_RETRY, fetchJson } from "./retry.js";
 
-const PLC_DIRECTORY = "https://plc.directory";
 const PDS_SERVICE_TYPE = "AtprotoPersonalDataServer";
 
 /** plc.directory / did:web の DID ドキュメントのうち、使う部分だけ。 */
@@ -31,7 +30,7 @@ function didWebUrl(did: string): string {
 
 function didDocumentUrl(did: string): string {
   // plc.directory が引けるのは did:plc: だけ。did:web: は本人のホストに聞く。
-  if (did.startsWith("did:plc:")) return `${PLC_DIRECTORY}/${did}`;
+  if (did.startsWith("did:plc:")) return `${plcDirectory()}/${did}`;
   if (did.startsWith("did:web:")) return didWebUrl(did);
   throw new Error(`unsupported did method: ${did}`);
 }
@@ -60,7 +59,7 @@ export function resolvePds(did: string): Promise<string> {
 /** handle -> did。probe が handle を受け取れるようにするためだけに使う。 */
 export async function resolveHandle(handle: string): Promise<string> {
   const url = new URL(
-    `${PUBLIC_SERVICE}/xrpc/com.atproto.identity.resolveHandle`,
+    `${publicService()}/xrpc/com.atproto.identity.resolveHandle`,
   );
   url.searchParams.set("handle", handle);
   const { data } = await fetchJson<{ did: string }>(url, DEFAULT_RETRY);
