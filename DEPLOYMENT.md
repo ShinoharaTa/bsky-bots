@@ -1,19 +1,33 @@
-# デプロイ手順（Coolify / Docker）
+# デプロイ手順（Proxmox VE の OCI イメージ由来 LXC）
 
-対象: issue #34（Coolify への移行）。3 Bot（skyhigh / skylog / jiho）を、自宅の Coolify 上の
-**常駐スケジューラ 1 コンテナ**で動かす手順。systemd（LXC）版の手順は [docs/deploy.md](docs/deploy.md)。
-切り替えが終わるまでは、両方を **Bot ごとに**入れ替えながら使う。
+3 Bot（skyhigh / skylog / jiho）を、Proxmox VE 9.3 の **OCI イメージから作る CT（LXC）1 台**の
+常駐スケジューラで動かす手順。CT は unprivileged・linux/amd64。ほかのサービスとの名前解決には頼らない。
 
 ---
 
-## 1. 構成
+## 1. イメージ
+
+| 項目 | 値 |
+| --- | --- |
+| イメージ名 | `ghcr.io/shinoharata/bsky-bots` |
+| タグ | `<commit の SHA（40 桁）>` と `latest`。**本番は SHA を使う**（`latest` は戻し先が分からなくなる） |
+| プラットフォーム | `linux/amd64` |
+| ビルド | GitHub Actions（`.github/workflows/image.yml`）。main への push ごと。PR ではビルドと動作確認（`docker/smoke.sh`）だけ |
+| 公開 | GHCR のパッケージは public にする（認証なしで取得する） |
+
+typecheck・lint・test は Dockerfile の build 段で通す（落ちたら push されない）。
+`deploy/install.test.ts`（systemd 版のテスト）はイメージに入らないので、ローカルの `npm test` でだけ実行する。
+
+---
+
+## 2. 構成
 
 ```
-Coolify アプリ bsky-bots（build pack = dockerfile、リポジトリ直下の Dockerfile）
-└─ コンテナ（tini → node dist/scheduler/main.js、node ユーザー）
-   ├─ スケジューラ: croner で cron を Asia/Tokyo で読み、各回 `node dist/main.js <bot> [--live]` を子として起動
-   ├─ /data（Volume）: scheduler-state.json（30 秒ごとに atomic write）
-   └─ HEALTHCHECK: node dist/scheduler/healthcheck.js（状態ファイルが 90 秒以内に書かれていて ready なら healthy）
+CT（unprivileged）
+└─ tini（PID 1、root）→ node dist/scheduler/main.js（uid 1000）
+   ├─ スケジューラ: cron を Asia/Tokyo で読み、各回 `node dist/main.js <bot> [--live]` を子として起動
+   ├─ HTTP: HOST:PORT（既定 0.0.0.0:8080）で GET /healthz だけ
+   └─ /data: scheduler-state.json（30 秒ごとに atomic write）
 ```
 
 | job | cron（JST） | ゆらぎ | timeout | 失敗の Discord 通知 |
@@ -22,114 +36,85 @@ Coolify アプリ bsky-bots（build pack = dockerfile、リポジトリ直下の
 | skylog | `20 0 * * *` | なし | 3600 秒 | する |
 | jiho | `27,57 * * * *` | 0〜360 秒 | 600 秒 | しない |
 
-- サーバーの TZ は UTC。スケジューラは TZ 環境変数に頼らず、cron を常に `Asia/Tokyo` で読む。
 - 同じジョブは前回が終わるまで起動しない（`skipped reason=overlap`）。過ぎた枠は後から実行しない。
 - timeout になったら子に SIGTERM、10 秒後に SIGKILL。結果は失敗扱い。
-
-### 該当しないもの
-
-| 項目 | 理由 |
-| --- | --- |
-| HTTP（ドメイン・ポート・Traefik） | 受信ポートが無い。Bot は外へ出ていくだけで、何も待ち受けない |
-| DB | DB を持たない。状態は `/data/scheduler-state.json` だけ（healthcheck 用。消えても次の書き込みで戻る） |
-| Cloudflare Access | 受信 Webhook も画面も無いので、守る入口が無い |
-| `/metrics` | 作らない。JSON ログの summary 行で足りる |
-
----
-
-## 2. Docker のビルドと起動
-
-Dockerfile は 3 段。
-
-1. `deps`: `npm ci`（全依存）
-2. `build`: ソース一式をコピーし、`npm run typecheck && npm run lint && npm test && npm run build`。
-   **CI が無いので、テストが落ちるとイメージができない**（Coolify のデプロイも失敗する）
-3. `runtime`: `node:24-slim` + tini。`npm ci --omit=dev` と `dist/` だけを入れる。テストファイルは入らない。
-   `/data` は `node` の所有で作ってある（名前付き Volume は初回にイメージ側の所有者を引き継ぐ）
-
-`.dockerignore` で `.git` `node_modules` `dist` `legacy` `bsky-*/` `.claude` `.env` `.env.*`（`.env.example` は除く）
-`docs` `deploy` `*.car` を外している。`deploy/install.test.ts`（systemd 版のテスト）も一緒に外れるので、
-イメージのビルドでは実行されない（ローカルの `npm test` では従来どおり実行する）。
-
-ローカルで試すとき（Docker がある機械で。**dry-run のまま**動かす）:
-
-```bash
-docker build -t bsky-bots .
-docker run --rm -e BOT_JOBS=jiho -e JOB_CRON_JIHO='* * * * *' -e JOB_JITTER_JIHO=0 \
-  -v bsky-data:/data bsky-bots
-# 別の端末で
-docker ps                                   # STATUS が (healthy) になる（start-period 30 秒・interval 60 秒）
-docker kill --signal=TERM <container>       # [scheduler] stopping → stopped で exit 0
-```
-
-- `BOT_MODE` を付けなければ dry-run（投稿しない。ログインも起動時の確認だけ。6 章）。**ローカルで `BOT_MODE=live` にしない。**
-- `JOB_CRON_*` などの上書きは dry-run 専用。`BOT_MODE=live` で 1 つでも設定されていると起動しない。
+- 外への接続: 3 章の接続先、フォロワー各自の PDS（DID ドキュメントに書かれたホスト）、Discord。すべて HTTPS で出ていくだけ。
 
 ---
 
 ## 3. 環境変数
 
-全変数の名前と説明は [.env.example](.env.example)。**秘密の値はユーザーが Coolify の画面で入れる**
-（チャット・ログ・コミットに出さない）。秘密でない値は、ユーザーか Claude（Coolify の MCP）が入れる。
+設定はすべて環境変数で渡す。説明は [.env.example](.env.example) にもある。
+**秘密の値をリポジトリ・ログ・チャットに書かない。**
 
-| 名前 | 既定 | 秘密 | 誰が入れるか | 意味 |
-| --- | --- | --- | --- | --- |
-| `BOT_MODE` | `dry-run` | いいえ | ユーザー / Claude（**live への変更はユーザーの合図で**） | `dry-run` / `live`。それ以外は起動しない |
-| `BOT_JOBS` | 空 | いいえ | ユーザー / Claude | 有効にするジョブ（カンマ区切り）。空なら待機（WARN を 1 回） |
-| `TZ` | — | いいえ | 設定済み（`Asia/Tokyo`） | スケジューラは使わない（cron は常に Asia/Tokyo） |
-| `STATE_DIR` | `/data` | いいえ | 通常は入れない | 状態ファイルの置き場所 |
-| `SERVICE_NAME` | `bsky-bots` | いいえ | 通常は入れない | ログと Discord に出す名前 |
-| `APP_ENV` | `production` | いいえ | 通常は入れない | ラベル。live の判定には使わない |
-| `LOG_FORMAT` | `text` | いいえ | ユーザー / Claude | `text` / `json` |
-| `LOG_LEVEL` | `info` | いいえ | ユーザー / Claude | `debug` / `info` / `warn`。スケジューラ自身の行にだけ効く（例外: `debug` のとき skyhigh が投稿 0 件のハンドル一覧を 1 行出す） |
-| `NOTIFY_IN_DRY_RUN` | `false` | いいえ | ユーザー / Claude | `true` なら dry-run でも Discord に送る |
-| `DISCORD_WEBHOOK_URL` | なし | **はい** | ユーザー（画面） | 任意。skyhigh / skylog の失敗通知先。未設定なら起動時に WARN |
-| `SKYHIGH_IDENTIFIER` / `SKYLOG_IDENTIFIER` / `JIHO_IDENTIFIER` | なし | いいえ | ユーザー / Claude | ハンドル。live のとき有効なジョブの分は必須。dry-run では skyhigh / skylog のフォロワー取得の対象（未設定なら既定のハンドル） |
-| `SKYHIGH_APP_PASSWORD` / `SKYLOG_APP_PASSWORD` / `JIHO_APP_PASSWORD` | なし | **はい** | ユーザー（画面） | App Password。live のとき有効なジョブの分は必須 |
-| `JOB_CRON_<BOT>` / `JOB_JITTER_<BOT>` / `JOB_TIMEOUT_<BOT>` | なし | いいえ | 試験のときだけ | dry-run 専用の上書き。live で設定されていると起動しない |
+### 動作・認証
 
-- 伏字: `*_APP_PASSWORD` と `DISCORD_WEBHOOK_URL` の値、JWT 形式の文字列は、転送するすべての行と Discord 本文で `<redacted>` になる。`*_IDENTIFIER` は伏せない。
-- Coolify 側の確認は `list_env_keys`（名前だけ）で行う。値は読まない。
+| 名前 | 既定 | 秘密 | 意味 |
+| --- | --- | --- | --- |
+| `BOT_MODE` | `dry-run` | | `dry-run` / `live`。live のときだけ投稿する。それ以外の値は起動しない |
+| `BOT_JOBS` | 空 | | 有効にするジョブ（`skyhigh,skylog,jiho` のカンマ区切り）。空なら待機 |
+| `SKYHIGH_IDENTIFIER` / `SKYLOG_IDENTIFIER` / `JIHO_IDENTIFIER` | なし | | ハンドル。live では有効なジョブの分が必須 |
+| `SKYHIGH_APP_PASSWORD` / `SKYLOG_APP_PASSWORD` / `JIHO_APP_PASSWORD` | なし | **はい** | App Password。live では有効なジョブの分が必須 |
+| `DISCORD_WEBHOOK_URL` | なし | **はい** | 任意。skyhigh / skylog の失敗通知先。未設定なら起動時に WARN |
+| `NOTIFY_IN_DRY_RUN` | `false` | | `true` なら dry-run でも Discord に送る |
 
----
+### 任意（通常は入れない）
 
-## 4. Coolify の設定
-
-| 項目 | 設定 | 理由 |
+| 名前 | 既定 | 意味 |
 | --- | --- | --- |
-| Build Pack | `dockerfile`（リポジトリ直下の `Dockerfile`） | |
-| ドメイン | なし | 受信ポートが無い |
-| ポート（Ports Exposes / Mappings） | なし | 同上。Dockerfile にも `EXPOSE` は無い |
-| Persistent Storage | Volume を `/data` にマウント | 状態ファイルは `/data` だけに書く。Dockerfile に `VOLUME` は無い |
-| Stop Grace Period | **3600 秒** | SIGTERM を受けたら、実行中の子が終わるまで待つ（skylog の timeout が 3600 秒） |
-| Rolling Update | **無効（Consistent Container Names を有効）** | 新旧のコンテナが重なると、同じ枠を 2 回実行しうる（二重投稿） |
-| Health Check（ダッシュボード） | **無効** | HTTP が無い。Dockerfile の `HEALTHCHECK`（状態ファイル）を使う |
-| 自動デプロイ（push で Deploy） | **無効** | 手動デプロイ（5 章） |
-| PR プレビュー | **無効** | プレビューでも Bot が動いてしまう |
+| `HOST` / `PORT` | `0.0.0.0` / `8080` | `/healthz` の待ち受け |
+| `STATE_DIR` | `/data` | 状態ファイルの置き場所 |
+| `RUN_UID` / `RUN_GID` | `1000` / `1000` | root で起動したときに落とす先。1 以上の整数 |
+| `BSKY_SERVICE_URL` | `https://bsky.social` | 投稿・ログイン先 |
+| `BSKY_APPVIEW_URL` | `https://public.api.bsky.app` | 読み取り専用の AppView |
+| `PLC_DIRECTORY_URL` | `https://plc.directory` | DID の解決 |
+| `LOG_FORMAT` | `text` | `text` / `json` |
+| `LOG_LEVEL` | `info` | `debug` / `info` / `warn`。スケジューラ自身の行にだけ効く |
+| `SERVICE_NAME` / `APP_ENV` | `bsky-bots` / `production` | ログと Discord に出すラベル。live の判定には使わない |
+| `TZ` | `Asia/Tokyo` | 使っていない（cron は常に Asia/Tokyo） |
+| `JOB_CRON_<BOT>` / `JOB_JITTER_<BOT>` / `JOB_TIMEOUT_<BOT>` | なし | dry-run の試験用の上書き。**live で 1 つでもあると起動しない** |
+
+伏字: `*_APP_PASSWORD` と `DISCORD_WEBHOOK_URL` の値、JWT 形式の文字列は、すべてのログの行と Discord 本文で `<redacted>` になる。
 
 ---
 
-## 5. デプロイは手動
+## 4. /data と DB
 
-Coolify で **Deploy を押したときだけ**デプロイする（main への push では動かない）。
-Deploy・Restart すると古いコンテナに SIGTERM が届き、スケジューラは新しい起動を止めて**実行中の子が終わるまで待つ**。
+| パス | 中身 | 消えたら |
+| --- | --- | --- |
+| `/data/scheduler-state.json` | 最終更新時刻・モード・各ジョブの次回と前回の結果・ログイン確認の結果（認証情報は短いハッシュだけ） | 次の書き込み（30 秒以内）で戻る |
+| `/data/scheduler-state.json.<pid>.tmp` | 書き込み途中の一時ファイル | 問題なし |
 
-**Deploy / Restart を押さない時間帯（JST）**
+- **引き継ぐデータは無い。** 旧環境の `/data` は移さず、空で始める。mount point を付けなくても動く。
+- 新しい mount point は CT 内の root 所有で作られる。entrypoint が root で起動し、`/data` の所有者を `RUN_UID:RUN_GID` に直してから、
+  その uid に落として node を実行する。手で直す必要は無い。
+- ホストのディレクトリを bind mount して CT から所有者を変えられないときは、ホスト側で
+  `RUN_UID` に当たる uid（既定の対応なら 101000）が書けるようにする。書けなければ理由をログに出して終了する。
+- root 以外の uid で起動した場合は所有者を変えず、書けることだけ確かめて動く。
 
-| 時間帯 | 理由 |
-| --- | --- |
-| 00:15〜01:00 | skylog（00:20 起動。長いと 1 時間近く）が実行中 |
-| 08:40〜09:00 | skyhigh（08:45 起動）が実行中 |
+**DB は無い。マイグレーションも無い。**
 
-jiho は :27 / :57 から 0〜6 分後に起動し数秒で終わるので、それ以外の時間帯なら待ちは短い。
-押した後は、ログに `[scheduler] stopping signal=SIGTERM running=<...>` → `[scheduler] stopped` が出て、
-新しいコンテナの起動行が出ることを確かめる。
+---
+
+## 5. 待ち受けとヘルスチェック
+
+待ち受けは `HOST:PORT`（既定 `0.0.0.0:8080`）の `GET /healthz` だけ。認証が無いので、LAN の外には公開しない。
+
+```bash
+curl -s http://<CT の IP>:8080/healthz
+# {"status":"ok","mode":"live","updatedAt":"...","jobs":[{"name":"jiho","next":"...","running":false,"lastExit":0,"lastRunAt":"...","login":"ok"}]}
+```
+
+- 状態ファイルが 90 秒以内に書かれていれば `200`、そうでなければ `503`。
+- **ジョブの失敗やログインの失敗では 503 にならない。** `jobs[].lastExit`（0 以外）と `jobs[].login`（`ok` 以外）を見る。
+- CT の中から: `pct exec <vmid> -- node /app/dist/scheduler/healthcheck.js`（exit 0 = healthy）
+- Proxmox は Dockerfile の `HEALTHCHECK` を実行しない。監視は `/healthz` を外から叩く。
 
 ---
 
 ## 6. ログ
 
-ログは標準出力・標準エラーまで（ファイルに書かない）。Loki / Prometheus は未接続。
+ログは標準出力・標準エラーまで（ファイルに書かない）。`pct console <vmid>` で読む。Loki / Prometheus は未接続。
 
 ### text（既定。`LOG_FORMAT=text`）
 
@@ -190,9 +175,8 @@ App Password の入れ間違い・失効を、最初の投稿の時刻を待た�
 | `unset` | warn | `<BOT>_IDENTIFIER` か `<BOT>_APP_PASSWORD` が無い・空（dry-run のときだけ起こる。live は起動しない） |
 | `skipped` | info | 同じ認証情報で 10 分以内に確かめ済み。試さず前回の結果（`previous`、`checked_at`）を引き継ぐ。通知もしない |
 
-- **失敗してもスケジューラは落とさず、healthy のまま。** 落とすと Coolify が再起動を繰り返し、そのたびに login して
-  createSession の回数制限に当たりやすくなる（当たると正しい認証情報でも投稿できなくなる）。気づくのはログと Discord で。
-- 再起動が続いても、同じ認証情報なら 10 分以内は試し直さない。認証情報を直したら（値が変わるので）再デプロイで
+- **失敗してもスケジューラは落とさず、healthy のまま。** PID 1 が終わると CT ごと止まり、ほかの Bot も止まるため。気づくのはログと Discord で。
+- 再起動が続いても、同じ認証情報なら 10 分以内は試し直さない。認証情報を直したら（値が変わるので）CT の再起動で
   すぐ確かめ直される。
 - 状態ファイル（`/data/scheduler-state.json`）の各ジョブに `login: {result, at, fp, reason?}` が残る（確かめる前は `pending`）。
   `fp` は認証情報の短いハッシュ（sha256 の先頭 16 桁）で、値そのものではない。ログには出さない。
@@ -204,7 +188,7 @@ App Password の入れ間違い・失効を、最初の投稿の時刻を待た�
 ### よく見るもの
 
 ```bash
-# text（Coolify のログ画面、または docker logs）
+# text。Docker で動かしたときの例。CT では pct console <vmid> の出力で同じ行を探す
 docker logs <container> 2>&1 | grep -E '^\[scheduler\] (start|MODE=LIVE)'   # どのモード・ジョブで起動したか
 docker logs <container> 2>&1 | grep ' summary: status='                    # Bot ごとの結果
 docker logs <container> 2>&1 | grep '^skip '                               # 取得をスキップしたユーザー
@@ -237,72 +221,84 @@ absent_over_time({app="bsky-bots"} |= "[skylog] summary: status=ok" [26h])
 absent_over_time({app="bsky-bots"} | json | job="jiho" and stream="scheduler" and msg=~"done exit=0 .*" [2h])
 ```
 
-コンテナが落ちている・unhealthy のときはログ自体が止まるので、これで同時に拾える。
+CT が止まっているときはログ自体が止まるので、これで同時に拾える。
 
 ---
 
-## 7. Phase 0: dry-run の並走（3 日）
+## 7. CT の作り方
 
-LXC の systemd 版（live）を動かしたまま、Coolify 側を **dry-run** で 3 日動かす。
-`BOT_MODE=dry-run`（または未設定）・`BOT_JOBS=skyhigh,skylog,jiho` にして Deploy する。
-dry-run は投稿しない（ログインは起動時の確認だけ。6 章）ので、LXC 側と並べても二重投稿にならない。
+1. OCI registry から `ghcr.io/shinoharata/bsky-bots:<SHA>` を取得する
+2. そのテンプレートから CT を作る（unprivileged。IPv4 は DHCP か静的 IP を明示する。メモリは 512MB を目安に。実測はしていない）
+3. （任意）mount point を `/data` に付ける
+4. **作成後に**、`/etc/pve/lxc/<vmid>.conf` に 3 章の値を 1 行ずつ足す（作成時の `--env` はイメージの Env で置き換わる）
 
-確かめること:
+   ```
+   lxc.environment.runtime: BOT_MODE=dry-run
+   lxc.environment.runtime: BOT_JOBS=skyhigh,skylog,jiho
+   ```
 
-- [ ] ビルドが通る（build ステージの typecheck・lint・test を含む）
-- [ ] コンテナが healthy になる
-- [ ] `/data/scheduler-state.json` が再デプロイ後も残る（Volume が効いている）
-- [ ] Deploy を押したときに SIGTERM の drain が効く（`stopping` → 実行中の子の終了 → `stopped`。Stop Grace Period 内に収まる）
-- [ ] skyhigh / skylog の summary 行が毎日出て、status=ok。jiho の `done ... exit=0` が 30 分ごとに出る
+   秘密もこのファイルに平文で入る。ファイルの中身や `pct config` の出力を貼り付けない。
+5. ホストの起動時に上げるなら `pct set <vmid> --onboot 1`
+
+**設定の誤り（`BOT_MODE` の綴り、live での認証情報の不足など）があると、プロセスが終わり CT ごと止まる。** 理由はログの `[scheduler] error:` の行に出る。
+
+### 止め方
+
+SIGTERM を受けると新しい起動を止め、**実行中の子が終わるまで待つ**（skylog は最長 3600 秒）。途中で強制終了すると投稿が途中で切れる。
+
+```bash
+curl -s http://<CT の IP>:8080/healthz      # running がすべて false であることを確かめる
+pct shutdown <vmid> --timeout 3600
+```
+
+止める・再起動する・更新するのを避ける時間帯（JST）: **00:15〜01:20**（skylog）、**08:40〜09:15**（skyhigh）。
+jiho は :27 / :57 から 0〜6 分後に起動し、数秒で終わる。
 
 ---
 
-## 8. 切り替え（Bot ごと。jiho → skyhigh → skylog の順）
+## 8. 旧環境からの切り替え
 
-**必ず「送る側を止めてから、もう一方を起こす」**。1 Bot ずつ、毎回次の順で行う（`<bot>` は jiho / skyhigh / skylog）。
-live に切り替える前に、その Bot の `<BOT>_IDENTIFIER` と `<BOT>_APP_PASSWORD` をユーザーが Coolify の画面で入れ、
-`JOB_CRON_*` などの上書きをすべて消しておく（live では上書きがあると起動しない）。
+**必ず旧環境を止めてから、新環境を live にする。** 両方が live の時間があると二重に投稿する。
+旧環境は、これまで本番だったコンテナ（同じスケジューラ）。それより前の systemd の timer（[docs/deploy.md](docs/deploy.md)）も止まっていること。
 
-1. LXC（root）で timer を止める
+1. 新しい CT を `BOT_MODE=dry-run`・`BOT_JOBS=skyhigh,skylog,jiho` で起動する。認証情報も入れておく。
+   投稿はしない（起動時にログインの確認だけ行う）ので、旧環境が動いたままでよい
+2. 確かめる: `/healthz` が 200、`mode` が `dry-run`、3 ジョブの `login` が `ok`。
+   :27 / :57 の枠の後に jiho の `lastExit` が 0
+3. 上の避ける時間帯と、毎時 :25〜:35 / :55〜:05 を外して、旧環境を止める。ログに `[scheduler] stopped` が出て、
+   コンテナが残っていないことを確かめる。自動で起き上がらないようにしておく
+4. 旧環境の systemd の timer が無効なことを確かめる: `systemctl list-timers 'bsky-*'` に何も出ない
+5. CT の `BOT_MODE` を `live` に変え、CT を再起動する。`JOB_CRON_*` などの上書きは消しておく
+6. ログの `[scheduler] MODE=LIVE jobs=skyhigh,skylog,jiho` と、`/healthz` の `mode` が `live` なことを確かめる
+7. 次の :27 / :57 から 6 分以内に、jiho の投稿が **1 件だけ**出ることを確かめる。翌 00:20 の skylog、08:45 の skyhigh も見る
 
-   ```bash
-   systemctl disable --now bsky-<bot>.timer
-   ```
+止めている間に過ぎた枠は、後から実行されない。
 
-2. 止まったことを確かめる
+### 戻すとき
 
-   ```bash
-   systemctl list-timers 'bsky-*'                       # bsky-<bot>.timer が無い
-   systemctl is-active bsky-<bot>.timer bsky-<bot>.service   # どちらも inactive
-   ```
+1. CT を止める（`pct shutdown`）。`stopped` を確かめ、`--onboot 0` にする
+2. 旧環境を起動する
 
-3. Coolify の環境変数を変える: `BOT_MODE=live`、`BOT_JOBS` に `<bot>` を足す
-   （jiho の後は `jiho`、skyhigh の後は `jiho,skyhigh`、最後は `jiho,skyhigh,skylog`）。
-   `BOT_MODE` は全ジョブ共通なので、live にした後は、まだ切り替えていない Bot を Coolify で dry-run 並走させることはできない
-4. Restart（5 章の時間帯を避ける）
-5. ログで `[scheduler] MODE=LIVE jobs=<...>` の行を確かめる（`<bot>` が入っている）
+順番を逆にしない。
 
-## 9. ロールバック（Bot ごと）
+### 更新するとき
 
-1. Coolify の `BOT_JOBS` からその Bot を外して Restart する（すべて外すなら `BOT_MODE=dry-run` に戻してもよい）
-2. 起動行（`MODE=LIVE jobs=<...>` または `start ...`）にその Bot が入っていないことを確かめる
-3. LXC（root）で timer を起こす
+新しい SHA のイメージで CT を作り直し、同じ環境変数を入れる。**古い CT を止めてから**新しい CT を live にする（上と同じ順番）。
+戻すときは、前の SHA で同じことをする。
 
-   ```bash
-   systemctl enable --now bsky-<bot>.timer
-   systemctl list-timers 'bsky-*'
-   ```
+---
 
-順番を逆にしない（両方が live で動く時間を作らない）。
+## 9. ローカルで試す（Docker がある機械で。dry-run のまま）
+
+```bash
+docker build -t bsky-bots .
+docker/smoke.sh bsky-bots      # root 所有の /data、非 root の uid、/healthz、SIGTERM を確かめる（CI と同じ）
+```
 
 ---
 
 ## 10. 未解決の課題
 
-- Phase 0 の開始日
-- LXC の timer（systemd 版）を撤去する時期
-- Loki / Prometheus の接続先（決まるまでログは標準出力まで）。Coolify で `LOG_FORMAT=json` にする時期
-- Coolify の Discord 通知（未設定。デプロイ失敗・再起動上限はこちらで拾う。アプリ内のジョブ失敗は `DISCORD_WEBHOOK_URL` で拾う）
-- Volume（`/data`）のバックアップ先（未整備。中身は状態ファイルだけ）
-- Stop Grace Period が Consistent Container Names のときにも効くか（Phase 0 で実測する）
+- Loki / Prometheus の接続先（決まるまでログは標準出力まで）
+- プロセスが終わって CT が止まったときに、自動で起動し直す仕組み（`/healthz` の外からの監視で気づく）
 - zod の脆弱性（#33）

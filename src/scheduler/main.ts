@@ -4,6 +4,7 @@ import { Cron } from "croner";
 import { formatJstDateTime } from "../core/date.js";
 import { buildCodeBlockMessage, postWebhook } from "../core/discord.js";
 import { ConfigError, loadConfig, type SchedulerConfig } from "./config.js";
+import { startHealthServer } from "./health-server.js";
 import { JOB_TIMEZONE, type JobDefinition } from "./jobs.js";
 import {
   credentialFingerprint,
@@ -35,7 +36,7 @@ import {
 } from "./state.js";
 
 /**
- * Bot を定期実行する常駐プロセス（Coolify 用）。
+ * Bot を定期実行する常駐プロセス（コンテナ用。手順は DEPLOYMENT.md）。
  * 設定を検証し、ジョブを登録し、状態ファイルを書き始めたら ready。
  * 各回は `node dist/main.js <bot> [--live]` を子プロセスとして起動する。
  * usage: node dist/scheduler/main.js
@@ -63,6 +64,8 @@ export interface SchedulerDeps {
 
 export interface Scheduler {
   readonly config: SchedulerConfig;
+  /** スケジューラ自身のログ行を出す。 */
+  log(msg: string, fields?: Fields): void;
   /** 状態ファイルに書く内容。 */
   snapshot(): SchedulerState;
   /** 新しい起動を止め、実行中の子の終了を待つ。終了コードを返す。 */
@@ -484,7 +487,7 @@ export function startScheduler(deps: SchedulerDeps): Scheduler | null {
     .then(checkLogins)
     .catch((ex) => log(`error: login check failed: ${ex}`));
 
-  return { config, snapshot, shutdown };
+  return { config, log, snapshot, shutdown };
 }
 
 const defaultDeps: SchedulerDeps = {
@@ -510,6 +513,16 @@ if (
   if (!scheduler) {
     process.exitCode = 1;
   } else {
+    const { host, port, stateDir } = scheduler.config;
+    const server = startHealthServer({ host, port, stateDir });
+    server.on("listening", () =>
+      scheduler.log("health server listening", { host, port }),
+    );
+    // 待ち受けられないと外から死活を見られないので、起動の失敗として扱う。
+    server.on("error", (ex) => {
+      scheduler.log(`error: health server failed: ${ex.message}`);
+      scheduler.shutdown("health-server-error").then(() => process.exit(1));
+    });
     for (const signal of ["SIGTERM", "SIGINT"] as const) {
       process.on(signal, () => {
         // jitter の待ちが残っていても終わらせるため exit する。

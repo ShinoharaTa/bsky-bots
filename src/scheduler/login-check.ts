@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AtpAgent } from "@atproto/api";
-import { LIVE_SERVICE } from "../core/client.js";
+import { liveService } from "../core/endpoints.js";
 
 /**
  * 起動時のログイン確認。各 Bot の認証情報で 1 回だけ login して、通るかを見る。
@@ -31,12 +31,12 @@ export function credentialFingerprint(
     .slice(0, 16);
 }
 
-/** bsky.social に login し、通ったら logout する（logout の失敗は無視）。 */
+/** BSKY_SERVICE_URL（既定 bsky.social）に login し、通ったら logout する（logout の失敗は無視）。 */
 export async function defaultLogin(
   identifier: string,
   password: string,
 ): Promise<LoginResult> {
-  const agent = new AtpAgent({ service: LIVE_SERVICE });
+  const agent = new AtpAgent({ service: liveService() });
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<LoginResult>((resolve) => {
     timer = setTimeout(

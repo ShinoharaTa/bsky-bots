@@ -11,5 +11,7 @@ bsky-*/
 !.env.example
 # systemd 版（deploy/install.test.ts もここにあるので、イメージのビルドでは実行されない）
 deploy
+.github
+DEPLOYMENT.md
 docs
 *.car

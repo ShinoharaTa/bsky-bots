@@ -1,6 +1,6 @@
 import { AppBskyFeedDefs, type AppBskyFeedGetAuthorFeed } from "@atproto/api";
-import { PUBLIC_SERVICE } from "./client.js";
 import type { DateBounds } from "./date.js";
+import { publicService } from "./endpoints.js";
 import { resolvePds } from "./identity.js";
 import {
   DEFAULT_RETRY,
@@ -266,7 +266,7 @@ export async function fetchFromAppView(
   let stopped = "ページ上限";
   const items: FeedItem[] = [];
   for (let page = 0; page < maxPages; page++) {
-    const url = new URL(`${PUBLIC_SERVICE}/xrpc/app.bsky.feed.getAuthorFeed`);
+    const url = new URL(`${publicService()}/xrpc/app.bsky.feed.getAuthorFeed`);
     url.searchParams.set("actor", did);
     url.searchParams.set("limit", "100");
     if (cursor) url.searchParams.set("cursor", cursor);

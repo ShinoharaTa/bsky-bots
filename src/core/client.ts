@@ -1,14 +1,10 @@
 import { AtpAgent, type ComAtprotoServerCreateSession } from "@atproto/api";
 import type { BotCredentials } from "./config.js";
+import { liveService, publicService } from "./endpoints.js";
 
-/** 投稿するときだけ叩くエンドポイント。 */
-export const LIVE_SERVICE = "https://bsky.social";
-/** 読み取り専用。認証不要で getFollowers / getAuthorFeed を叩ける。 */
-export const PUBLIC_SERVICE = "https://public.api.bsky.app";
-
-/** 投稿用。--live のときだけ bsky.social に繋いで login する。 */
+/** 投稿用。--live のときだけ BSKY_SERVICE_URL（既定 bsky.social）に繋いで login する。 */
 export function createAgent(live: boolean): AtpAgent {
-  return new AtpAgent({ service: live ? LIVE_SERVICE : PUBLIC_SERVICE });
+  return new AtpAgent({ service: live ? liveService() : publicService() });
 }
 
 /**
@@ -16,7 +12,7 @@ export function createAgent(live: boolean): AtpAgent {
  * 取得結果が実行モードで変わらないようにする。login しない。
  */
 export function createReadAgent(): AtpAgent {
-  return new AtpAgent({ service: PUBLIC_SERVICE });
+  return new AtpAgent({ service: publicService() });
 }
 
 /** login は --live のときだけ呼ぶ。失敗したら null。 */
